@@ -1,0 +1,55 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Discover Marstek Venus",
+        "description": "Searching the local network for Marstek Venus devices via UDP broadcast.",
+        "data": {
+          "device": "Discovered device",
+          "manual": "Enter IP manually"
+        }
+      },
+      "manual": {
+        "title": "Connect to your Marstek Venus",
+        "description": "Enter the device's IP address and UDP port. The Open API feature must be enabled in the Marstek mobile app. Use a static IP / DHCP reservation.",
+        "data": {
+          "host": "Host (IP address)",
+          "port": "UDP port",
+          "name": "Name (optional)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to reach the device. Check the IP, port, and that Open API is enabled in the Marstek app.",
+      "firmware_too_old": "Firmware {firmware} is below the minimum supported version (v{minimum}). Update via the Marstek mobile app and try again.",
+      "invalid_response": "The device responded but the payload was unexpected. Check that the Open API is enabled."
+    },
+    "abort": {
+      "already_configured": "This Marstek Venus is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Marstek Maestro options",
+        "data": {
+          "poll_interval_s": "Poll interval (seconds, minimum 60)",
+          "energy_unit_quirk": "Energy unit (auto / wh / kwh)",
+          "pv_forecast_entity": "Solar forecast sensor (optional)",
+          "grid_power_entity": "Grid power sensor (optional)",
+          "manager_min_soc": "Manager: minimum SOC (%)",
+          "manager_max_soc": "Manager: maximum SOC (%)",
+          "manager_max_charge_w": "Manager: max charge power (W)",
+          "manager_max_discharge_w": "Manager: max discharge power (W)",
+          "manager_stale_timeout_s": "Manager: stale-data timeout (s)"
+        }
+      }
+    }
+  },
+  "services": {
+    "set_passive": {
+      "name": "Set passive setpoint",
+      "description": "Apply a Passive-mode power setpoint with a countdown."
+    }
+  }
+}
