@@ -24,7 +24,7 @@ import socket
 import sys
 from typing import Any
 
-DEFAULT_PORT = 30000
+DEFAULT_PORT = 2256
 DEFAULT_TIMEOUT = 2.0
 DEFAULT_RETRIES = 3
 DEFAULT_BROADCAST = "255.255.255.255"

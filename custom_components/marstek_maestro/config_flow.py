@@ -23,6 +23,7 @@ from homeassistant.helpers.selector import (
 from .api import MarstekApiError, MarstekClient, MarstekError
 from .const import (
     CONF_BLE_MAC,
+    CONF_CURRENCY,
     CONF_DEVICE,
     CONF_ENERGY_UNIT_QUIRK,
     CONF_FIRMWARE,
@@ -40,6 +41,7 @@ from .const import (
     CONF_PORT,
     CONF_PV_FORECAST_ENTITY,
     CONF_WIFI_MAC,
+    DEFAULT_CURRENCY,
     DEFAULT_ENERGY_UNIT_QUIRK,
     DEFAULT_MANAGER_DEADBAND_KWH,
     DEFAULT_MANAGER_MAX_CHARGE_W,
@@ -191,6 +193,10 @@ class MarstekOptionsFlow(OptionsFlow):
                         mode=SelectSelectorMode.LIST,
                     )
                 ),
+                vol.Optional(
+                    CONF_CURRENCY,
+                    default=str(opts.get(CONF_CURRENCY, DEFAULT_CURRENCY)),
+                ): str,
                 vol.Optional(
                     CONF_PV_FORECAST_ENTITY,
                     default=opts.get(CONF_PV_FORECAST_ENTITY, ""),

@@ -109,6 +109,25 @@ after setup without re-adding the device.
 - `switch.<device>_panel_led` — toggles the panel LED.
 - `switch.<device>_ble_advertising` — toggles BLE advertising.
 
+### Economics (savings & payback)
+
+Inputs (set these to your real tariff and battery price):
+
+- `number.<device>_grid_import_price` — what you pay per kWh imported (e.g. `0.28`).
+- `number.<device>_grid_export_price` — what you're paid per kWh exported (e.g. `0.07`). Set `0`
+  if you get nothing for feed-in.
+- `number.<device>_battery_purchase_cost` — the one-time price you paid for the battery.
+
+Outputs:
+
+- `sensor.<device>_cost_savings` — cumulative money the battery has saved you.
+- `sensor.<device>_battery_balance` — `purchase_cost − savings`. Starts at the price you paid,
+  counts down to **0** at break-even, and goes **negative** once the battery is pure profit.
+- `sensor.<device>_payback_time` — estimated **months** until break-even, based on your average
+  daily savings so far. Shows *unknown* until there's at least a day of data, and `0` once paid off.
+
+The currency is set once in the integration's **Configure** screen (default `EUR`).
+
 ### Diagnostics
 
 `rssi`, `last_seen`, `firmware_version`, `ssid`, `ble_mac`, `wifi_mac`, `ip`, `manager_state`.
@@ -122,6 +141,32 @@ after setup without re-adding the device.
 3. **Energy coming out of the battery:** `sensor.<device>_discharge_energy`.
 
 That's it. Both sensors are `total_increasing` and survive HA restarts.
+
+---
+
+## How savings are calculated
+
+Each poll, the integration adds to a running total using the energy that flowed since the last
+poll and your **current** prices:
+
+```
+savings += (kWh discharged × import_price) − (kWh charged × export_price)
+```
+
+The reasoning, for a battery charged from your own surplus solar (self-consumption):
+
+- every **kWh discharged** is a kWh you didn't have to **buy** from the grid → you save the
+  *import* price;
+- every **kWh charged** is solar you could have **sold** instead → you give up the *export* price.
+
+The difference is the real value the battery added, and it naturally accounts for round-trip
+losses (you discharge a little less than you charge). Because the total is built up incrementally,
+**changing a price later only affects future savings** — it never rewrites history.
+
+**Assumption / limitation:** this model assumes charging comes from surplus solar. If you charge
+the battery *from the grid* (e.g. via the energy manager on a low-sun day), that charge is costed
+at the export price rather than what you actually paid to import it, so savings can be slightly
+optimistic in that case. Fine for normal self-consumption; worth knowing if you grid-charge heavily.
 
 ---
 
@@ -168,6 +213,13 @@ data:
 - **Energy values look 1000× off** — try the `energy_unit_quirk` override (`wh` or `kwh`). The
   derived `charge_energy` / `discharge_energy` sensors are immune to this bug; only the raw
   firmware counters are affected.
+- **`battery_power` / `charge_power` / `discharge_power` stuck at 0** — some firmware (confirmed on
+  `VenusE 3.0`) doesn't report `bat_power` in `ES.GetStatus`. The integration falls back to deriving
+  battery power from the AC balance (`pv − ongrid − offgrid`). Check the **Download Diagnostics**
+  output: `battery_power_source` will say `derived`. If charging shows up as discharging (or vice
+  versa) on your unit, open an issue — it's a one-line sign flip.
+- **Need the raw device data?** Settings → Devices & Services → Marstek Maestro → ⋮ →
+  **Download diagnostics**. It includes the raw API payloads — the best thing to attach to an issue.
 - **Need to debug a real device?** Run the CLI:
 
   ```bash

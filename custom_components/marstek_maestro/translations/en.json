@@ -35,6 +35,7 @@
         "data": {
           "poll_interval_s": "Poll interval (seconds, minimum 60)",
           "energy_unit_quirk": "Energy unit (auto / wh / kwh)",
+          "currency": "Currency code (e.g. EUR, USD)",
           "pv_forecast_entity": "Solar forecast sensor (optional)",
           "grid_power_entity": "Grid power sensor (optional)",
           "manager_min_soc": "Manager: minimum SOC (%)",

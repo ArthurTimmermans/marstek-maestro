@@ -25,9 +25,14 @@ from homeassistant.util import dt as dt_util
 
 from .api import MarstekApiError, MarstekClient, MarstekError
 from .const import (
+    CONF_CURRENCY,
     CONF_ENERGY_UNIT_QUIRK,
     CONF_POLL_INTERVAL_S,
+    DEFAULT_BATTERY_COST,
+    DEFAULT_CURRENCY,
     DEFAULT_ENERGY_UNIT_QUIRK,
+    DEFAULT_EXPORT_PRICE,
+    DEFAULT_IMPORT_PRICE,
     DOMAIN,
     MIN_FIRMWARE_VERSION,
     MIN_POLL_INTERVAL_S,
@@ -81,6 +86,9 @@ class MarstekSnapshot:
     ongrid_power_w: float | None = None
     offgrid_power_w: float | None = None
     pv_power_w: float | None = None
+    # "device" if bat_power came straight from ES.GetStatus, "derived" if we
+    # computed it from the AC power balance (firmware that omits bat_power).
+    battery_power_source: str = "unknown"
 
     # cumulative energy (kWh)
     charge_energy_kwh: float = 0.0
@@ -146,6 +154,14 @@ class MarstekCoordinator(DataUpdateCoordinator[MarstekSnapshot]):
         self._quirk_active = False
         self._quirk_decided = False
 
+        # --- Economics (prices/cost overridden by number entities on load) ---
+        self.currency = str(entry.options.get(CONF_CURRENCY, DEFAULT_CURRENCY))
+        self._import_price = DEFAULT_IMPORT_PRICE
+        self._export_price = DEFAULT_EXPORT_PRICE
+        self.battery_cost = DEFAULT_BATTERY_COST
+        self._savings_eur = 0.0
+        self._savings_started_at: datetime | None = None
+
     # -- public accumulator API (used by RestoreEntity flow in sensor.py) --
 
     def restore_charge_energy(self, value: float) -> None:
@@ -157,6 +173,40 @@ class MarstekCoordinator(DataUpdateCoordinator[MarstekSnapshot]):
         """Seed the discharge-energy accumulator (called on entity restore)."""
         if value > self._discharge_kwh:
             self._discharge_kwh = value
+
+    # -- economics: prices/cost are pushed in by the number entities ----------
+
+    def set_import_price(self, value: float) -> None:
+        self._import_price = max(0.0, float(value))
+
+    def set_export_price(self, value: float) -> None:
+        self._export_price = max(0.0, float(value))
+
+    def set_battery_cost(self, value: float) -> None:
+        self.battery_cost = max(0.0, float(value))
+
+    def restore_savings(self, value: float, started_at: datetime | None) -> None:
+        """Seed the savings accumulator + start time (called on entity restore)."""
+        if value > self._savings_eur:
+            self._savings_eur = value
+        if started_at is not None and self._savings_started_at is None:
+            self._savings_started_at = started_at
+
+    @property
+    def import_price(self) -> float:
+        return self._import_price
+
+    @property
+    def export_price(self) -> float:
+        return self._export_price
+
+    @property
+    def savings_eur(self) -> float:
+        return self._savings_eur
+
+    @property
+    def savings_started_at(self) -> datetime | None:
+        return self._savings_started_at
 
     # -- main update -------------------------------------------------------
 
@@ -239,10 +289,35 @@ class MarstekCoordinator(DataUpdateCoordinator[MarstekSnapshot]):
         snap.dischrg_flag = bool(bat.get("dischrg_flag")) if "dischrg_flag" in bat else None
 
         # --- ES.GetStatus power + cumulative energy ---
-        snap.battery_power_w = _as_float(es_status.get("bat_power"))
         snap.pv_power_w = _as_float(es_status.get("pv_power"))
         snap.ongrid_power_w = _as_float(es_status.get("ongrid_power"))
         snap.offgrid_power_w = _as_float(es_status.get("offgrid_power"))
+
+        # Battery power. The spec promises `bat_power`, but some firmware
+        # (e.g. "VenusE 3.0") OMITS it entirely. When it's missing, derive it
+        # from the inverter's AC power balance:
+        #
+        #     charge(+) = pv_power - ongrid_power - offgrid_power
+        #
+        # Rationale (no local DC source other than PV): everything the inverter
+        # pushes to the grid (ongrid) or a local UPS load (offgrid) that isn't
+        # coming from PV must come out of the battery, and vice-versa. With the
+        # observed sign convention, ongrid_power > 0 means exporting (battery
+        # discharging), so a discharging battery yields a negative battery_power
+        # — matching our "+ = charge" convention (protocol.md §3).
+        raw_bat_power = _as_float(es_status.get("bat_power"))
+        if raw_bat_power is not None:
+            snap.battery_power_w = raw_bat_power
+            snap.battery_power_source = "device"
+        elif "ongrid_power" in es_status:
+            pv = snap.pv_power_w or 0.0
+            ongrid = snap.ongrid_power_w or 0.0
+            offgrid = snap.offgrid_power_w or 0.0
+            snap.battery_power_w = pv - ongrid - offgrid
+            snap.battery_power_source = "derived"
+        else:
+            snap.battery_power_w = None
+            snap.battery_power_source = "unknown"
 
         if snap.battery_power_w is not None:
             snap.charge_power_w = max(snap.battery_power_w, 0.0)
@@ -321,10 +396,24 @@ class MarstekCoordinator(DataUpdateCoordinator[MarstekSnapshot]):
             _LOGGER.debug("Skipping integration: gap=%s (out of bounds)", gap)
             return
         dt_h = gap.total_seconds() / 3600.0
-        self._charge_kwh += snapshot.charge_power_w * dt_h / 1000.0
-        self._discharge_kwh += snapshot.discharge_power_w * dt_h / 1000.0
+        delta_charge_kwh = snapshot.charge_power_w * dt_h / 1000.0
+        delta_discharge_kwh = snapshot.discharge_power_w * dt_h / 1000.0
+        self._charge_kwh += delta_charge_kwh
+        self._discharge_kwh += delta_discharge_kwh
         snapshot.charge_energy_kwh = self._charge_kwh
         snapshot.discharge_energy_kwh = self._discharge_kwh
+
+        # --- Economics: accumulate money saved on this interval --------------
+        # Model (self-consumption battery charged from surplus solar):
+        #   each kWh discharged avoids a grid import  -> +delta_discharge * import_price
+        #   each kWh charged forgoes a grid export    -> -delta_charge   * export_price
+        # Accumulating incrementally with the *current* prices means a later
+        # price change only affects future increments, never rewrites history.
+        if self._savings_started_at is None:
+            self._savings_started_at = last
+        self._savings_eur += (
+            delta_discharge_kwh * self._import_price - delta_charge_kwh * self._export_price
+        )
 
 
 # --- coercion helpers ---------------------------------------------------------

@@ -47,6 +47,9 @@ CONF_MANAGER_STALE_TIMEOUT_S: Final = "manager_stale_timeout_s"
 CONF_MANAGER_DEADBAND_KWH: Final = "manager_deadband_kwh"
 CONF_MANAGER_MIN_DWELL_S: Final = "manager_min_dwell_s"
 
+# Economics
+CONF_CURRENCY: Final = "currency"
+
 # Defaults (Q018)
 DEFAULT_ENERGY_UNIT_QUIRK: Final = "auto"
 DEFAULT_MANAGER_MIN_SOC: Final = 20
@@ -56,6 +59,14 @@ DEFAULT_MANAGER_MAX_DISCHARGE_W: Final = 2500
 DEFAULT_MANAGER_STALE_TIMEOUT_S: Final = 300
 DEFAULT_MANAGER_DEADBAND_KWH: Final = 0.5
 DEFAULT_MANAGER_MIN_DWELL_S: Final = 600  # 10 min
+
+# Economics defaults (all user-adjustable via number entities / options)
+DEFAULT_CURRENCY: Final = "EUR"
+DEFAULT_IMPORT_PRICE: Final = 0.25  # cost per kWh imported from the grid
+DEFAULT_EXPORT_PRICE: Final = 0.05  # revenue per kWh exported to the grid
+DEFAULT_BATTERY_COST: Final = 0.0  # one-time purchase price of the battery
+# Average days per month, for the payback-time estimate.
+DAYS_PER_MONTH: Final = 30.44
 
 # --- Storage / runtime keys
 DATA_COORDINATOR: Final = "coordinator"

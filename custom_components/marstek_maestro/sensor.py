@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -24,8 +25,9 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
-from .const import DATA_COORDINATOR, DATA_MANAGER, DOMAIN
+from .const import DAYS_PER_MONTH, DATA_COORDINATOR, DATA_MANAGER, DOMAIN
 from .coordinator import MarstekCoordinator, MarstekSnapshot
 from .energy_manager import MarstekEnergyManager
 from .entity import MarstekEntity
@@ -216,6 +218,9 @@ async def async_setup_entry(
     entities.append(_ChargeEnergySensor(coordinator, entry))
     entities.append(_DischargeEnergySensor(coordinator, entry))
     entities.append(_ManagerStateSensor(coordinator, manager, entry))
+    entities.append(_CostSavingsSensor(coordinator, entry))
+    entities.append(_BatteryBalanceSensor(coordinator, entry))
+    entities.append(_PaybackMonthsSensor(coordinator, entry))
 
     async_add_entities(entities)
 
@@ -317,3 +322,108 @@ class _ManagerStateSensor(MarstekEntity, SensorEntity):
     @property
     def native_value(self) -> str:
         return self._manager.state
+
+
+# --- Economics sensors -------------------------------------------------------
+
+
+class _CostSavingsSensor(MarstekEntity, SensorEntity, RestoreEntity):
+    """Cumulative money saved by the battery.
+
+    Accumulated in the coordinator as discharge*import - charge*export, with
+    the running total + its start time restored across restarts so the payback
+    estimate survives a reboot.
+    """
+
+    _attr_name = "Cost savings"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_suggested_display_precision = 2
+    _ATTR_STARTED_AT = "savings_started_at"
+
+    def __init__(self, coordinator: MarstekCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "cost_savings")
+        self._attr_native_unit_of_measurement = coordinator.currency
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is None or last.state in (None, "unknown", "unavailable"):
+            return
+        try:
+            value = float(last.state)
+        except (TypeError, ValueError):
+            return
+        started_at: datetime | None = None
+        raw_started = last.attributes.get(self._ATTR_STARTED_AT)
+        if raw_started:
+            started_at = dt_util.parse_datetime(raw_started)
+        self.coordinator.restore_savings(value, started_at)
+
+    @property
+    def native_value(self) -> float:
+        return round(self.coordinator.savings_eur, 4)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        started = self.coordinator.savings_started_at
+        return {self._ATTR_STARTED_AT: started.isoformat() if started else None}
+
+
+class _BatteryBalanceSensor(MarstekEntity, SensorEntity):
+    """Remaining balance to break even: purchase_cost - savings.
+
+    Starts positive (the price you paid), counts down to zero at break-even,
+    and goes negative once the battery has saved more than it cost (net gain).
+    """
+
+    _attr_name = "Battery balance"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: MarstekCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "battery_balance")
+        self._attr_native_unit_of_measurement = coordinator.currency
+
+    @property
+    def native_value(self) -> float:
+        return round(self.coordinator.battery_cost - self.coordinator.savings_eur, 2)
+
+
+class _PaybackMonthsSensor(MarstekEntity, SensorEntity):
+    """Estimated months until the battery pays for itself.
+
+    Uses the average daily savings since tracking began and extrapolates the
+    remaining balance. Returns None (unknown) until there's enough data, and
+    0 once the battery has broken even.
+    """
+
+    _attr_name = "Payback time"
+    _attr_native_unit_of_measurement = "months"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:calendar-clock"
+
+    def __init__(self, coordinator: MarstekCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "payback_months")
+
+    @property
+    def native_value(self) -> float | None:
+        cost = self.coordinator.battery_cost
+        savings = self.coordinator.savings_eur
+        started = self.coordinator.savings_started_at
+        if cost <= 0:
+            return None  # no purchase cost configured -> payback undefined
+        balance = cost - savings
+        if balance <= 0:
+            return 0.0  # already paid off
+        if started is None or savings <= 0:
+            return None  # not enough data yet
+        elapsed_days = (dt_util.utcnow() - started).total_seconds() / 86400.0
+        if elapsed_days < 1.0:
+            return None  # too early to extrapolate
+        avg_daily = savings / elapsed_days
+        if avg_daily <= 0:
+            return None
+        return round(balance / avg_daily / DAYS_PER_MONTH, 1)

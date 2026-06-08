@@ -30,6 +30,13 @@ def _make_coordinator_stub(quirk_setting: str = "auto") -> coord_module.MarstekC
     obj._quirk_setting = quirk_setting
     obj._quirk_active = False
     obj._quirk_decided = False
+    # economics
+    obj.currency = "EUR"
+    obj._import_price = 0.25
+    obj._export_price = 0.05
+    obj.battery_cost = 0.0
+    obj._savings_eur = 0.0
+    obj._savings_started_at = None
     return obj
 
 
@@ -62,6 +69,73 @@ def test_sign_convention_discharge_negative() -> None:
     assert snap.battery_power_w == -500
     assert snap.charge_power_w == 0
     assert snap.discharge_power_w == 500
+
+
+def test_battery_power_derived_when_bat_power_absent() -> None:
+    """Firmware (VenusE 3.0) omits bat_power -> derive from AC balance.
+
+    Real dump: ongrid_power=198, pv=0, offgrid=0 while discharging.
+    Expect battery_power_w = -198 (discharge), discharge_power_w = 198.
+    """
+    c = _make_coordinator_stub()
+    snap = c._normalise(
+        bat={"soc": 69, "rated_capacity": 5120, "bat_capacity": 3532},
+        es_status={
+            "bat_soc": 69,
+            "bat_cap": 5120,
+            "pv_power": 0,
+            "ongrid_power": 198,
+            "offgrid_power": 0,
+        },
+        es_mode={"mode": "Auto"},
+        wifi=None, ble=None,
+    )
+    assert snap.battery_power_source == "derived"
+    assert snap.battery_power_w == pytest.approx(-198.0)
+    assert snap.discharge_power_w == pytest.approx(198.0)
+    assert snap.charge_power_w == pytest.approx(0.0)
+
+
+def test_battery_power_derived_charging_sign() -> None:
+    """Importing from grid (ongrid negative) -> charging (positive battery power)."""
+    c = _make_coordinator_stub()
+    snap = c._normalise(
+        bat={"soc": 40, "rated_capacity": 5120},
+        es_status={"pv_power": 0, "ongrid_power": -500, "offgrid_power": 0},
+        es_mode={"mode": "Auto"},
+        wifi=None, ble=None,
+    )
+    assert snap.battery_power_source == "derived"
+    assert snap.battery_power_w == pytest.approx(500.0)
+    assert snap.charge_power_w == pytest.approx(500.0)
+    assert snap.discharge_power_w == pytest.approx(0.0)
+
+
+def test_battery_power_prefers_device_value_when_present() -> None:
+    """If the firmware DOES report bat_power, use it verbatim."""
+    c = _make_coordinator_stub()
+    snap = c._normalise(
+        bat={"soc": 50, "rated_capacity": 5120},
+        es_status={"bat_power": 800, "ongrid_power": 198},
+        es_mode={"mode": "Auto"},
+        wifi=None, ble=None,
+    )
+    assert snap.battery_power_source == "device"
+    assert snap.battery_power_w == 800
+    assert snap.charge_power_w == 800
+
+
+def test_battery_power_unknown_when_no_signal() -> None:
+    """No bat_power and no ongrid_power -> battery power is unavailable, not 0."""
+    c = _make_coordinator_stub()
+    snap = c._normalise(
+        bat={"soc": 50, "rated_capacity": 5120},
+        es_status={"pv_power": 0},  # no bat_power, no ongrid_power
+        es_mode={"mode": "Auto"},
+        wifi=None, ble=None,
+    )
+    assert snap.battery_power_source == "unknown"
+    assert snap.battery_power_w is None
 
 
 def test_soc_string_coerced_to_float() -> None:
@@ -240,3 +314,54 @@ def test_restore_seeds_accumulators() -> None:
     c.restore_charge_energy(1.0)
     assert c._charge_kwh == 2.5
     assert c._discharge_kwh == 1.1
+
+
+# --- Economics: savings accumulation ---
+
+
+def test_savings_discharge_only() -> None:
+    """Pure discharge accrues savings at the import price."""
+    c = _make_coordinator_stub(quirk_setting="wh")
+    c.set_import_price(0.30)
+    c.set_export_price(0.10)
+    # Discharge 1 kWh over an hour (-1000 W for 60 min).
+    _integrate_for_minutes(c, -1000, 60)
+    assert c._discharge_kwh == pytest.approx(1.0, abs=0.01)
+    # 1 kWh discharged avoids 1 kWh of import @ 0.30 → 0.30 saved.
+    assert c.savings_eur == pytest.approx(0.30, abs=0.01)
+    assert c.savings_started_at is not None
+
+
+def test_savings_charge_costs_export_opportunity() -> None:
+    """Charging forgoes export revenue, reducing net savings."""
+    c = _make_coordinator_stub(quirk_setting="wh")
+    c.set_import_price(0.30)
+    c.set_export_price(0.10)
+    # Charge 1 kWh (+1000 W for 60 min), then discharge 1 kWh.
+    end = _integrate_for_minutes(c, 1000, 60)
+    _integrate_for_minutes(c, -1000, 60, start=end)
+    # Net = discharge*import - charge*export = 1*0.30 - 1*0.10 = 0.20.
+    assert c.savings_eur == pytest.approx(0.20, abs=0.02)
+
+
+def test_savings_price_change_only_affects_future() -> None:
+    """Changing the price mid-stream must not rewrite past savings."""
+    c = _make_coordinator_stub(quirk_setting="wh")
+    c.set_import_price(0.20)
+    c.set_export_price(0.0)
+    end = _integrate_for_minutes(c, -1000, 60)  # 1 kWh @ 0.20 → 0.20
+    c.set_import_price(0.40)
+    _integrate_for_minutes(c, -1000, 60, start=end)  # another 1 kWh @ 0.40 → 0.40
+    assert c.savings_eur == pytest.approx(0.60, abs=0.02)
+
+
+def test_restore_savings_seeds_value_and_start() -> None:
+    c = _make_coordinator_stub(quirk_setting="wh")
+    started = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    c.restore_savings(12.5, started)
+    assert c.savings_eur == 12.5
+    assert c.savings_started_at == started
+    # Never goes backwards.
+    c.restore_savings(1.0, datetime(2026, 2, 1, tzinfo=timezone.utc))
+    assert c.savings_eur == 12.5
+    assert c.savings_started_at == started

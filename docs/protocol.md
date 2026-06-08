@@ -298,7 +298,7 @@ contract.** (Q015.)
 | `battery_power`       | `>0` charging the battery, `<0` discharging.                  |
 | `charge_power`        | Always `≥0` — `max(battery_power, 0)`.                        |
 | `discharge_power`     | Always `≥0` — `max(-battery_power, 0)`.                       |
-| `ongrid_power`        | `>0` exporting to grid, `<0` importing. *(Verify on hardware; pin during hardening.)* |
+| `ongrid_power`        | `>0` exporting to grid, `<0` importing. *(Confirmed on VenusE 3.0: +198 W while discharging.)* |
 | `pv_power`            | Always `≥0`.                                                  |
 | `charge_energy_kwh`   | Monotonic, `≥0`. Riemann integral of `charge_power`.          |
 | `discharge_energy_kwh`| Monotonic, `≥0`. Riemann integral of `discharge_power`.       |
@@ -372,6 +372,47 @@ Driven by the device family detected in config flow.
 After `cd_time` seconds, the device exits Passive mode and returns to whatever mode was previously
 active. For continuous control, the manager must re-apply Passive before the countdown expires
 (we re-apply every `min(cd_time/2, 60)` seconds while a Passive setpoint is active).
+
+### 4.10 `ES.GetStatus` omits `bat_power` on Venus E 3.0 (CONFIRMED on hardware)
+
+Confirmed against a real `VenusE 3.0` (fw on port 2256, 2026-06): `ES.GetStatus` returns **no
+`bat_power` field at all**, despite the spec listing it. Observed payload while discharging:
+
+```json
+{ "bat_soc": 69, "bat_cap": 5120, "pv_power": 0,
+  "ongrid_power": 198, "offgrid_power": 0,
+  "total_grid_input_energy": 7069, "total_grid_output_energy": 4318,
+  "total_load_energy": 0, "total_pv_energy": 0 }
+```
+
+**Symptom:** `battery_power`, `charge_power`, `discharge_power` all stuck at 0 (the code read a
+missing field as `None`).
+
+**Fix (in `coordinator._normalise`):** when `bat_power` is absent, derive it from the AC power
+balance —
+
+```
+battery_power_w (charge +) = pv_power - ongrid_power - offgrid_power
+```
+
+Sign basis (from the observed discharge sample + the energy totals): `ongrid_power > 0` means
+**exporting** (battery discharging), so a discharging battery yields a negative `battery_power_w`,
+matching the `+ = charge` convention (§3). `total_grid_output_energy` accumulates during discharge,
+which corroborates positive-ongrid = export.
+
+We prefer the device's `bat_power` when it *is* present (spec-compliant firmware), and only derive
+when it's missing. The snapshot records which path was used in `battery_power_source`
+(`device` / `derived` / `unknown`), visible in **Download Diagnostics**.
+
+> ⚠️ The charging-direction sign is inferred from one discharge sample plus the energy-total
+> reasoning, not yet confirmed with a live charging sample. If charging ever shows up as discharge
+> (or vice-versa), flip the sign of the derivation in `coordinator.py` only.
+
+### 4.11 Custom API port
+
+The Open-API UDP port is user-set in the Marstek app (default 30000, recommended 49152–65535).
+One confirmed unit uses **2256**. The integration takes the port in config flow; the CLI probe
+takes `--port`. Discovery (`Marstek.GetDevice` broadcast) does not cross subnets/VLANs.
 
 ---
 
