@@ -408,6 +408,26 @@ when it's missing. The snapshot records which path was used in `battery_power_so
 > reasoning, not yet confirmed with a live charging sample. If charging ever shows up as discharge
 > (or vice-versa), flip the sign of the derivation in `coordinator.py` only.
 
+### 4.12 Open API wedges on control writes (CONFIRMED on hardware)
+
+Confirmed on a `VenusE 3.0` (2026-06): issuing **control writes** (`ES.SetMode`, e.g. a Passive
+setpoint from the car-exclusion controller) wedged the device's Open API. After the write, the
+battery stayed associated to Wi‑Fi — it still answered ICMP ping and appeared online in UniFi — but
+the UDP Open API (port 2256) **stopped responding entirely**, even from the same subnet. Every HA
+entity went unavailable. Only a **power-cycle of the battery** restored the API. Plain *read*
+polling (`Bat`/`ES.GetStatus`/`ES.GetMode`/`Wifi`/`BLE`) ran cleanly for a full day before any
+write was attempted.
+
+**Implication:** on this firmware, the Open API is reliable for **monitoring** but not for
+**control**. The integration provides a **read-only mode** (`CONF_READ_ONLY`) that loads only the
+sensor platform, prevents the controllers from being enabled, skips the unload "return to Auto"
+write, and rejects `set_passive` — i.e. it sends zero commands. For reliable control on the
+Venus E v3, use **Modbus TCP over the wired Ethernet port** instead (separate, robust stack).
+
+> Whether this affects all firmware or just some builds is unknown; control writes are therefore
+> treated as best-effort/experimental over the UDP API, and read-only is the safe default for
+> affected units.
+
 ### 4.11 Custom API port
 
 The Open-API UDP port is user-set in the Marstek app (default 30000, recommended 49152–65535).
