@@ -27,7 +27,15 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DAYS_PER_MONTH, DATA_COORDINATOR, DATA_MANAGER, DOMAIN
+from .car_exclusion import CarExclusionController
+from .const import (
+    DATA_CAR_EXCLUSION,
+    DATA_COORDINATOR,
+    DATA_MANAGER,
+    DAYS_PER_MONTH,
+    DOMAIN,
+    PAYBACK_WARMUP_HOURS,
+)
 from .coordinator import MarstekCoordinator, MarstekSnapshot
 from .energy_manager import MarstekEnergyManager
 from .entity import MarstekEntity
@@ -213,11 +221,13 @@ async def async_setup_entry(
     bundle = hass.data[DOMAIN][entry.entry_id]
     coordinator: MarstekCoordinator = bundle[DATA_COORDINATOR]
     manager: MarstekEnergyManager = bundle[DATA_MANAGER]
+    car_exclusion: CarExclusionController = bundle[DATA_CAR_EXCLUSION]
 
     entities: list[SensorEntity] = [MarstekSensor(coordinator, entry, d) for d in SENSORS]
     entities.append(_ChargeEnergySensor(coordinator, entry))
     entities.append(_DischargeEnergySensor(coordinator, entry))
     entities.append(_ManagerStateSensor(coordinator, manager, entry))
+    entities.append(_CarExclusionStateSensor(coordinator, car_exclusion, entry))
     entities.append(_CostSavingsSensor(coordinator, entry))
     entities.append(_BatteryBalanceSensor(coordinator, entry))
     entities.append(_PaybackMonthsSensor(coordinator, entry))
@@ -324,6 +334,27 @@ class _ManagerStateSensor(MarstekEntity, SensorEntity):
         return self._manager.state
 
 
+class _CarExclusionStateSensor(MarstekEntity, SensorEntity):
+    """Reflects the car-exclusion controller's state."""
+
+    _attr_name = "Car exclusion state"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:car-electric"
+
+    def __init__(
+        self,
+        coordinator: MarstekCoordinator,
+        controller: CarExclusionController,
+        entry: ConfigEntry,
+    ) -> None:
+        super().__init__(coordinator, entry, "car_exclusion_state")
+        self._controller = controller
+
+    @property
+    def native_value(self) -> str:
+        return self._controller.state
+
+
 # --- Economics sensors -------------------------------------------------------
 
 
@@ -395,8 +426,9 @@ class _PaybackMonthsSensor(MarstekEntity, SensorEntity):
     """Estimated months until the battery pays for itself.
 
     Uses the average daily savings since tracking began and extrapolates the
-    remaining balance. Returns None (unknown) until there's enough data, and
-    0 once the battery has broken even.
+    remaining balance. Returns None (unknown) until there's enough data, 0 once
+    the battery has broken even, and exposes a `reason` attribute so the user
+    always knows *why* a value is or isn't shown.
     """
 
     _attr_name = "Payback time"
@@ -408,22 +440,43 @@ class _PaybackMonthsSensor(MarstekEntity, SensorEntity):
     def __init__(self, coordinator: MarstekCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry, "payback_months")
 
-    @property
-    def native_value(self) -> float | None:
+    def _compute(self) -> tuple[float | None, str, float]:
+        """Return (months_or_None, reason, elapsed_days)."""
         cost = self.coordinator.battery_cost
         savings = self.coordinator.savings_eur
         started = self.coordinator.savings_started_at
+
         if cost <= 0:
-            return None  # no purchase cost configured -> payback undefined
+            return None, "Set the battery purchase cost", 0.0
         balance = cost - savings
         if balance <= 0:
-            return 0.0  # already paid off
+            return 0.0, "Battery has paid for itself", 0.0
         if started is None or savings <= 0:
-            return None  # not enough data yet
+            return None, "Waiting for savings to accrue (check prices + that energy is flowing)", 0.0
         elapsed_days = (dt_util.utcnow() - started).total_seconds() / 86400.0
-        if elapsed_days < 1.0:
-            return None  # too early to extrapolate
+        if elapsed_days < (PAYBACK_WARMUP_HOURS / 24.0):
+            hrs = elapsed_days * 24.0
+            return None, f"Collecting data ({hrs:.1f}h of ~{PAYBACK_WARMUP_HOURS:.0f}h)", elapsed_days
         avg_daily = savings / elapsed_days
         if avg_daily <= 0:
-            return None
-        return round(balance / avg_daily / DAYS_PER_MONTH, 1)
+            return None, "No net savings yet", elapsed_days
+        months = round(balance / avg_daily / DAYS_PER_MONTH, 1)
+        note = "Estimate is rough until a few days of data" if elapsed_days < 3 else "OK"
+        return months, note, elapsed_days
+
+    @property
+    def native_value(self) -> float | None:
+        return self._compute()[0]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        value, reason, elapsed_days = self._compute()
+        savings = self.coordinator.savings_eur
+        avg_daily = savings / elapsed_days if elapsed_days > 0 else None
+        return {
+            "reason": reason,
+            "battery_cost": round(self.coordinator.battery_cost, 2),
+            "total_savings": round(savings, 2),
+            "days_tracked": round(elapsed_days, 2),
+            "average_daily_savings": round(avg_daily, 4) if avg_daily is not None else None,
+        }

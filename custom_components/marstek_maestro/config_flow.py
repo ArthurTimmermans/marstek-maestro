@@ -23,6 +23,8 @@ from homeassistant.helpers.selector import (
 from .api import MarstekApiError, MarstekClient, MarstekError
 from .const import (
     CONF_BLE_MAC,
+    CONF_CAR_POWER_ENTITY,
+    CONF_CAR_THRESHOLD_W,
     CONF_CURRENCY,
     CONF_DEVICE,
     CONF_ENERGY_UNIT_QUIRK,
@@ -40,9 +42,12 @@ from .const import (
     CONF_POLL_INTERVAL_S,
     CONF_PORT,
     CONF_PV_FORECAST_ENTITY,
+    CONF_READ_ONLY,
     CONF_WIFI_MAC,
+    DEFAULT_CAR_THRESHOLD_W,
     DEFAULT_CURRENCY,
     DEFAULT_ENERGY_UNIT_QUIRK,
+    DEFAULT_READ_ONLY,
     DEFAULT_MANAGER_DEADBAND_KWH,
     DEFAULT_MANAGER_MAX_CHARGE_W,
     DEFAULT_MANAGER_MAX_DISCHARGE_W,
@@ -173,6 +178,10 @@ class MarstekOptionsFlow(OptionsFlow):
         schema = vol.Schema(
             {
                 vol.Optional(
+                    CONF_READ_ONLY,
+                    default=bool(opts.get(CONF_READ_ONLY, DEFAULT_READ_ONLY)),
+                ): bool,
+                vol.Optional(
                     CONF_POLL_INTERVAL_S,
                     default=int(opts.get(CONF_POLL_INTERVAL_S, POLL_BASE_S)),
                 ): NumberSelector(
@@ -206,6 +215,18 @@ class MarstekOptionsFlow(OptionsFlow):
                     default=opts.get(CONF_GRID_POWER_ENTITY, ""),
                 ): EntitySelector(
                     EntitySelectorConfig(domain="sensor", device_class="power")
+                ),
+                vol.Optional(
+                    CONF_CAR_POWER_ENTITY,
+                    default=opts.get(CONF_CAR_POWER_ENTITY, ""),
+                ): EntitySelector(
+                    EntitySelectorConfig(domain="sensor", device_class="power")
+                ),
+                vol.Optional(
+                    CONF_CAR_THRESHOLD_W,
+                    default=int(opts.get(CONF_CAR_THRESHOLD_W, DEFAULT_CAR_THRESHOLD_W)),
+                ): NumberSelector(
+                    NumberSelectorConfig(min=0, max=5000, step=10, mode=NumberSelectorMode.BOX)
                 ),
                 vol.Optional(
                     CONF_MANAGER_MIN_SOC,

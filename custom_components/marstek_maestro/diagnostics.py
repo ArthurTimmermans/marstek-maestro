@@ -15,7 +15,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import DATA_COORDINATOR, DOMAIN
+from .const import DATA_CAR_EXCLUSION, DATA_COORDINATOR, DATA_MANAGER, DOMAIN
 from .coordinator import MarstekCoordinator
 
 # Redact identifying info but KEEP the API payloads and the port (needed for
@@ -37,7 +37,10 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
-    coordinator: MarstekCoordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+    bundle = hass.data[DOMAIN][entry.entry_id]
+    coordinator: MarstekCoordinator = bundle[DATA_COORDINATOR]
+    manager = bundle.get(DATA_MANAGER)
+    car_exclusion = bundle.get(DATA_CAR_EXCLUSION)
     snap = coordinator.data
 
     snapshot_dump: dict[str, Any] | None = None
@@ -59,6 +62,11 @@ async def async_get_config_entry_diagnostics(
             "setting": coordinator._quirk_setting,
             "active": coordinator._quirk_active,
             "decided": coordinator._quirk_decided,
+        },
+        "controllers": {
+            "manager_state": getattr(manager, "state", None),
+            "car_exclusion_state": getattr(car_exclusion, "state", None),
+            "car_exclusion_active": coordinator.car_exclusion_active,
         },
         "raw_api_payloads": raw_dump,
         "normalised_snapshot": snapshot_dump,

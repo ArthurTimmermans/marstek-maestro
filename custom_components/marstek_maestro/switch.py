@@ -14,7 +14,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .api import MarstekClient, MarstekError
-from .const import DATA_CLIENT, DATA_COORDINATOR, DATA_MANAGER, DOMAIN
+from .car_exclusion import CarExclusionController
+from .const import (
+    DATA_CAR_EXCLUSION,
+    DATA_CLIENT,
+    DATA_COORDINATOR,
+    DATA_MANAGER,
+    DOMAIN,
+)
 from .coordinator import MarstekCoordinator
 from .energy_manager import MarstekEnergyManager
 from .entity import MarstekEntity
@@ -31,10 +38,12 @@ async def async_setup_entry(
     coordinator: MarstekCoordinator = bundle[DATA_COORDINATOR]
     client: MarstekClient = bundle[DATA_CLIENT]
     manager: MarstekEnergyManager = bundle[DATA_MANAGER]
+    car_exclusion: CarExclusionController = bundle[DATA_CAR_EXCLUSION]
 
     async_add_entities(
         [
             MarstekManagerEnableSwitch(coordinator, manager, entry),
+            MarstekCarExclusionSwitch(coordinator, car_exclusion, entry),
             MarstekPanelLedSwitch(coordinator, client, entry),
             MarstekBleAdvSwitch(coordinator, client, entry),
         ]
@@ -78,6 +87,46 @@ class MarstekManagerEnableSwitch(MarstekEntity, SwitchEntity, RestoreEntity):
         self._is_on = False
         self.async_write_ha_state()
         await self._manager.async_set_enabled(False)
+
+
+class MarstekCarExclusionSwitch(MarstekEntity, SwitchEntity, RestoreEntity):
+    """Gates the car-exclusion controller (battery covers house, grid covers car)."""
+
+    _attr_name = "Exclude car from battery"
+    _attr_icon = "mdi:car-electric"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(
+        self,
+        coordinator: MarstekCoordinator,
+        controller: CarExclusionController,
+        entry: ConfigEntry,
+    ) -> None:
+        super().__init__(coordinator, entry, "car_exclusion_enable")
+        self._controller = controller
+        self._is_on = False
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        restored_on = last is not None and last.state == "on"
+        self._is_on = restored_on
+        if restored_on:
+            await self._controller.async_set_enabled(True)
+
+    @property
+    def is_on(self) -> bool:
+        return self._is_on
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        self._is_on = True
+        self.async_write_ha_state()
+        await self._controller.async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self._is_on = False
+        self.async_write_ha_state()
+        await self._controller.async_set_enabled(False)
 
 
 class MarstekPanelLedSwitch(MarstekEntity, SwitchEntity):

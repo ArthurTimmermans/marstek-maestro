@@ -162,6 +162,10 @@ class MarstekCoordinator(DataUpdateCoordinator[MarstekSnapshot]):
         self._savings_eur = 0.0
         self._savings_started_at: datetime | None = None
 
+        # Set by the car-exclusion controller while it owns Passive mode, so the
+        # forecast manager yields instead of fighting over the setpoint.
+        self.car_exclusion_active = False
+
     # -- public accumulator API (used by RestoreEntity flow in sensor.py) --
 
     def restore_charge_energy(self, value: float) -> None:

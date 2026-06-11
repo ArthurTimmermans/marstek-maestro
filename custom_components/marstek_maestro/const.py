@@ -47,8 +47,20 @@ CONF_MANAGER_STALE_TIMEOUT_S: Final = "manager_stale_timeout_s"
 CONF_MANAGER_DEADBAND_KWH: Final = "manager_deadband_kwh"
 CONF_MANAGER_MIN_DWELL_S: Final = "manager_min_dwell_s"
 
+# Safety
+# Read-only mode: never send ANY command to the device. Only the sensor
+# platform is loaded; controllers can't be enabled; the unload "return to Auto"
+# write is skipped; the set_passive service is rejected. For firmware whose UDP
+# Open API wedges on writes, this keeps monitoring stable.
+CONF_READ_ONLY: Final = "read_only"
+DEFAULT_READ_ONLY: Final = False
+
 # Economics
 CONF_CURRENCY: Final = "currency"
+
+# Car exclusion ("battery covers house, grid covers car")
+CONF_CAR_POWER_ENTITY: Final = "car_power_entity"
+CONF_CAR_THRESHOLD_W: Final = "car_charging_threshold_w"
 
 # Defaults (Q018)
 DEFAULT_ENERGY_UNIT_QUIRK: Final = "auto"
@@ -67,11 +79,30 @@ DEFAULT_EXPORT_PRICE: Final = 0.05  # revenue per kWh exported to the grid
 DEFAULT_BATTERY_COST: Final = 0.0  # one-time purchase price of the battery
 # Average days per month, for the payback-time estimate.
 DAYS_PER_MONTH: Final = 30.44
+# How long savings must accrue before a (rough) payback estimate is shown.
+# Below this the average is too noisy to extrapolate; the sensor reports why.
+PAYBACK_WARMUP_HOURS: Final = 2.0
+
+# Car-exclusion control tuning
+DEFAULT_CAR_THRESHOLD_W: Final = 100  # car drawing more than this == "charging"
+CAR_EXCL_OFF_FACTOR: Final = 0.5  # hysteresis: stop excluding below threshold*this
+CAR_EXCL_GAIN: Final = 0.7  # proportional gain on (grid - car) error
+CAR_EXCL_DEADBAND_W: Final = 50  # don't rewrite the setpoint for changes smaller than this
+CAR_EXCL_MIN_WRITE_INTERVAL_S: Final = 30  # min seconds between device writes
+CAR_EXCL_REAPPLY_S: Final = 60  # refresh the Passive setpoint at least this often
+CAR_EXCL_CD_TIME_S: Final = 300  # Passive countdown; auto-reverts if HA stops refreshing
+
+# Car-exclusion state strings (diagnostic sensor)
+CAR_EXCL_DISABLED: Final = "disabled"
+CAR_EXCL_IDLE: Final = "idle"  # enabled but car not charging (battery in native Auto)
+CAR_EXCL_CONTROLLING: Final = "controlling"
+CAR_EXCL_FAILSAFE: Final = "failsafe"
 
 # --- Storage / runtime keys
 DATA_COORDINATOR: Final = "coordinator"
 DATA_CLIENT: Final = "client"
 DATA_MANAGER: Final = "manager"
+DATA_CAR_EXCLUSION: Final = "car_exclusion"
 DATA_UNSUBS: Final = "unsubs"
 
 # --- Service names

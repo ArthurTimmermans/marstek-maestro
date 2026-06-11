@@ -182,6 +182,11 @@ class MarstekEnergyManager:
         snapshot = self.coordinator.data
         opts = self._opts()
 
+        # Yield to the car-exclusion controller — if it's actively holding a
+        # Passive setpoint, we must not fight it over the mode.
+        if getattr(self.coordinator, "car_exclusion_active", False):
+            return
+
         if snapshot is None:
             await self._failsafe("no snapshot yet")
             return
