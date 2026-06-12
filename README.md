@@ -45,6 +45,19 @@ forecast-driven energy manager, all over Wi-Fi UDP.
 
 ---
 
+## Two transports: Wi-Fi (UDP) or wired (Modbus TCP)
+
+When you add the integration you pick a connection type:
+
+- **Wi-Fi (UDP Open API)** — no cabling, but the device's Open API is fragile and
+  **can wedge on control writes** on some firmware (see the warning below). Best for
+  monitoring; control is experimental.
+- **Wired Ethernet (Modbus TCP)** — **recommended if you want control.** Robust
+  TCP transport (no wedging), exposes battery power and lifetime energy counters
+  directly, supports reliable force-charge / force-discharge / power limits. Requires
+  an Ethernet cable to the battery and Modbus enabled (firmware V144+). Default port
+  502. See [docs/modbus.md](docs/modbus.md) for the register map.
+
 ## Install via HACS
 
 1. In HACS, open the three-dots menu in the top right → **Custom repositories**.
@@ -52,7 +65,8 @@ forecast-driven energy manager, all over Wi-Fi UDP.
 3. Search HACS for "Marstek Maestro" and install.
 4. Restart Home Assistant.
 5. Go to **Settings → Devices & Services → Add Integration → Marstek Maestro**.
-6. The integration will broadcast for devices; pick yours, or enter the IP manually.
+6. Choose **Wi-Fi** (broadcast discovery / manual IP) or **Wired Ethernet (Modbus TCP)**
+   (enter the battery's Ethernet IP + port 502).
 
 ---
 
@@ -107,7 +121,6 @@ after setup without re-adding the device.
 - `button.<device>_apply_passive_now` — one-shot apply of the current setpoint + duration.
 - `switch.<device>_manager_enable` — gates the energy manager. **When off, the device returns to
   Auto.**
-- `switch.<device>_exclude_car_from_battery` — gates the car-exclusion controller (see below).
 - `switch.<device>_panel_led` — toggles the panel LED.
 - `switch.<device>_ble_advertising` — toggles BLE advertising.
 
@@ -198,44 +211,6 @@ While enabled, the manager:
 
 ---
 
-## Keep the battery from charging your car
-
-Use case: you run native self-consumption, but you don't want the battery draining into your EV
-when it charges — the car should pull from the grid, the battery should keep covering the house.
-
-Enable `switch.<device>_exclude_car_from_battery`. It's **opt-in** and leaves native mode alone
-until the car actually charges.
-
-**What it needs** (set in the integration's **Configure** screen):
-- `car_power_entity` — your EV charger's power sensor (W).
-- `grid_power_entity` — a whole-house net grid-power sensor (HomeWizard P1; `+` = importing).
-- `car_charging_threshold_w` — how many watts counts as "charging" (default 100).
-
-**How it behaves:**
-
-| Situation | Battery |
-|-----------|---------|
-| Car not charging | Native **Auto** self-consumption — untouched |
-| Car charging | **Passive** loop: drives net grid import → car power, so the grid pays for the car and the battery covers the house |
-| Battery at min SOC | Paused (won't discharge below your floor) |
-| Car stops charging | Returns to **Auto** |
-
-It reuses the manager's safety settings (`manager_min_soc`, `manager_max_discharge_w`,
-`manager_stale_timeout_s`). Watch `sensor.<device>_car_exclusion_state`
-(`idle` / `controlling` / `failsafe` / `disabled`) to see what it's doing.
-
-**Good to know:**
-- Reaction lag is up to ~60 s when charging starts/stops (the poll interval), so the battery may
-  briefly feed the car at the very start of a session.
-- **Failsafe:** if Home Assistant stops responding mid-session, the Passive setpoint's countdown
-  expires on the device and the battery reverts to Auto on its own.
-- If the grid sensor drops out while charging, the battery is **paused** (rather than left to feed
-  the car) until the reading returns.
-- Don't run this and the forecast energy manager at the same time on the same battery — if both
-  are enabled, car-exclusion takes priority while the car is charging.
-
----
-
 ## Services
 
 ### `marstek_maestro.set_passive`
@@ -255,19 +230,20 @@ data:
 ## ⚠️ Some firmware wedges its Open API when you send commands
 
 On at least one unit (`VenusE 3.0`), sending **control writes** over the UDP Open API (mode changes
-via the energy manager, car-exclusion, the mode select, or `set_passive`) can wedge the device's
-API: the battery stays online on Wi‑Fi (it still pings, still shows up in your router/UniFi) but
-the Open API stops answering, so every entity goes **Unavailable** until you **power-cycle the
-battery**. Plain *read* polling is unaffected — it runs fine for days.
+via the energy manager, the mode select, or `set_passive`) can wedge the device's API: the battery
+stays online on Wi‑Fi (it still pings, still shows up in your router/UniFi) but the Open API stops
+answering, so every entity goes **Unavailable** until you **power-cycle the battery**. Plain *read*
+polling is unaffected — it runs fine for days.
 
 If you hit this:
 
 1. Power-cycle the battery to recover the API.
 2. Turn on **Read-only** in the integration options. That loads only sensors and sends **zero**
    commands, ever — stable monitoring with no wedge risk.
-3. If you want *control* (charging logic, car exclusion, zero-export), the reliable path on the
-   Venus E v3 is **Modbus TCP over its wired Ethernet port** — see the Modbus projects linked in
-   the design notes. Control over the Wi‑Fi UDP API is best treated as experimental.
+3. If you want *control* (charging logic, zero-export, excluding loads like an EV charger), the
+   reliable path on the Venus E v3 is **Modbus TCP over its wired Ethernet port** — see the Modbus
+   projects linked in the design notes. Control over the Wi‑Fi UDP API is best treated as
+   experimental.
 
 ## Troubleshooting
 

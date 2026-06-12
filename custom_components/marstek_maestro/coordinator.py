@@ -114,6 +114,22 @@ class MarstekSnapshot:
     ble_state: str | None = None
     last_seen: datetime | None = None
 
+    # --- Modbus-specific fields (None on the UDP transport) ---
+    battery_voltage_v: float | None = None
+    battery_current_a: float | None = None
+    ac_power_w: float | None = None
+    ac_voltage_v: float | None = None
+    ac_frequency_hz: float | None = None
+    cycle_count: int | None = None
+    inverter_state: int | None = None
+    work_mode: str | None = None  # manual / anti_feed / trade_mode
+    force_mode: str | None = None  # standby / charge / discharge
+    set_charge_power_w: float | None = None
+    set_discharge_power_w: float | None = None
+    max_charge_power_w: float | None = None
+    max_discharge_power_w: float | None = None
+    rs485_control_on: bool | None = None
+
     # quirk state (exposed so the diagnostics sensor / debug logs can see it)
     energy_unit_quirk_active: bool = False
 
@@ -161,10 +177,6 @@ class MarstekCoordinator(DataUpdateCoordinator[MarstekSnapshot]):
         self.battery_cost = DEFAULT_BATTERY_COST
         self._savings_eur = 0.0
         self._savings_started_at: datetime | None = None
-
-        # Set by the car-exclusion controller while it owns Passive mode, so the
-        # forecast manager yields instead of fighting over the setpoint.
-        self.car_exclusion_active = False
 
     # -- public accumulator API (used by RestoreEntity flow in sensor.py) --
 

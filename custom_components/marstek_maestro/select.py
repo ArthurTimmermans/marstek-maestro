@@ -11,9 +11,20 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import MarstekClient, MarstekError
-from .const import DATA_CLIENT, DATA_COORDINATOR, DOMAIN, Mode
+from .const import (
+    CONF_CONNECTION_TYPE,
+    DATA_CLIENT,
+    DATA_COORDINATOR,
+    DEFAULT_CONNECTION_TYPE,
+    DOMAIN,
+    ConnectionType,
+    ForceMode,
+    Mode,
+    WorkMode,
+)
 from .coordinator import MarstekCoordinator
 from .entity import MarstekEntity
+from .modbus_client import MarstekModbusClient, MarstekModbusError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,9 +39,21 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator: MarstekCoordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
-    client: MarstekClient = hass.data[DOMAIN][entry.entry_id][DATA_CLIENT]
-    async_add_entities([MarstekModeSelect(coordinator, client, entry)])
+    bundle = hass.data[DOMAIN][entry.entry_id]
+    coordinator = bundle[DATA_COORDINATOR]
+    client = bundle[DATA_CLIENT]
+    is_modbus = (
+        entry.data.get(CONF_CONNECTION_TYPE, DEFAULT_CONNECTION_TYPE) == ConnectionType.MODBUS
+    )
+    if is_modbus:
+        async_add_entities(
+            [
+                ModbusWorkModeSelect(coordinator, client, entry),
+                ModbusForceModeSelect(coordinator, client, entry),
+            ]
+        )
+    else:
+        async_add_entities([MarstekModeSelect(coordinator, client, entry)])
 
 
 class MarstekModeSelect(MarstekEntity, SelectEntity):
@@ -80,4 +103,74 @@ class MarstekModeSelect(MarstekEntity, SelectEntity):
         except MarstekError as exc:
             raise HomeAssistantError(f"Failed to set mode {mode.value}: {exc}") from exc
 
+        await self.coordinator.async_request_refresh()
+
+
+class ModbusWorkModeSelect(MarstekEntity, SelectEntity):
+    """Work mode (Modbus reg 43000): manual / anti_feed / trade_mode."""
+
+    _attr_name = "Work mode"
+    _attr_options = [m.value for m in WorkMode]
+
+    def __init__(
+        self,
+        coordinator: MarstekCoordinator,
+        client: MarstekModbusClient,
+        entry: ConfigEntry,
+    ) -> None:
+        super().__init__(coordinator, entry, "work_mode")
+        self._client = client
+
+    @property
+    def current_option(self) -> str | None:
+        snap = self.coordinator.data
+        return None if snap is None else snap.work_mode
+
+    async def async_select_option(self, option: str) -> None:
+        try:
+            mode = WorkMode(option)
+        except ValueError as exc:
+            raise HomeAssistantError(f"Unknown work mode: {option}") from exc
+        try:
+            await self._client.async_enable_control(True)
+            await self._client.async_set_work_mode(mode)
+        except MarstekModbusError as exc:
+            raise HomeAssistantError(f"Failed to set work mode: {exc}") from exc
+        await self.coordinator.async_request_refresh()
+
+
+class ModbusForceModeSelect(MarstekEntity, SelectEntity):
+    """Force mode (Modbus reg 42010): standby / charge / discharge.
+
+    Uses the set_charge_power / set_discharge_power numbers for the magnitude.
+    Requires RS485 control mode, which this enables automatically.
+    """
+
+    _attr_name = "Force mode"
+    _attr_options = [m.value for m in ForceMode]
+
+    def __init__(
+        self,
+        coordinator: MarstekCoordinator,
+        client: MarstekModbusClient,
+        entry: ConfigEntry,
+    ) -> None:
+        super().__init__(coordinator, entry, "force_mode")
+        self._client = client
+
+    @property
+    def current_option(self) -> str | None:
+        snap = self.coordinator.data
+        return None if snap is None else snap.force_mode
+
+    async def async_select_option(self, option: str) -> None:
+        try:
+            mode = ForceMode(option)
+        except ValueError as exc:
+            raise HomeAssistantError(f"Unknown force mode: {option}") from exc
+        try:
+            await self._client.async_enable_control(True)
+            await self._client.async_set_force_mode(mode)
+        except MarstekModbusError as exc:
+            raise HomeAssistantError(f"Failed to set force mode: {exc}") from exc
         await self.coordinator.async_request_refresh()

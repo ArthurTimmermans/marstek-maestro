@@ -7,6 +7,6 @@
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/ArthurTimmermans/marstek-maestro/issues",
-  "requirements": [],
-  "version": "0.1.0"
+  "requirements": ["pymodbus>=3.6"],
+  "version": "0.2.0"
 }

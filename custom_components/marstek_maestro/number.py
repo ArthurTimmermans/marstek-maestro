@@ -20,15 +20,20 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from .api import MarstekClient, MarstekError
 from .const import (
+    CONF_CONNECTION_TYPE,
     DATA_CLIENT,
     DATA_COORDINATOR,
     DEFAULT_BATTERY_COST,
+    DEFAULT_CONNECTION_TYPE,
     DEFAULT_EXPORT_PRICE,
     DEFAULT_IMPORT_PRICE,
     DOMAIN,
+    MODBUS_MAX_POWER_W,
+    ConnectionType,
 )
 from .coordinator import MarstekCoordinator
 from .entity import MarstekEntity
+from .modbus_client import MarstekModbusClient, MarstekModbusError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,9 +43,72 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator: MarstekCoordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
-    client: MarstekClient = hass.data[DOMAIN][entry.entry_id][DATA_CLIENT]
+    coordinator = hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR]
+    client = hass.data[DOMAIN][entry.entry_id][DATA_CLIENT]
     currency = coordinator.currency
+    is_modbus = (
+        entry.data.get(CONF_CONNECTION_TYPE, DEFAULT_CONNECTION_TYPE) == ConnectionType.MODBUS
+    )
+
+    economics = [
+        EconomicsNumber(
+            coordinator,
+            entry,
+            key="grid_import_price",
+            name="Grid import price",
+            default=DEFAULT_IMPORT_PRICE,
+            minimum=0.0,
+            maximum=5.0,
+            step=0.001,
+            unit=f"{currency}/kWh",
+            setter=coordinator.set_import_price,
+        ),
+        EconomicsNumber(
+            coordinator,
+            entry,
+            key="grid_export_price",
+            name="Grid export price",
+            default=DEFAULT_EXPORT_PRICE,
+            minimum=0.0,
+            maximum=5.0,
+            step=0.001,
+            unit=f"{currency}/kWh",
+            setter=coordinator.set_export_price,
+        ),
+        EconomicsNumber(
+            coordinator,
+            entry,
+            key="battery_purchase_cost",
+            name="Battery purchase cost",
+            default=DEFAULT_BATTERY_COST,
+            minimum=0.0,
+            maximum=100000.0,
+            step=1.0,
+            unit=currency,
+            setter=coordinator.set_battery_cost,
+        ),
+    ]
+
+    if is_modbus:
+        async_add_entities(
+            [
+                ModbusPowerNumber(coordinator, client, entry, "set_charge_power",
+                                  "Forced charge power", client.async_set_charge_power,
+                                  lambda s: s.set_charge_power_w),
+                ModbusPowerNumber(coordinator, client, entry, "set_discharge_power",
+                                  "Forced discharge power", client.async_set_discharge_power,
+                                  lambda s: s.set_discharge_power_w),
+                ModbusPowerNumber(coordinator, client, entry, "max_charge_power",
+                                  "Max charge power", client.async_set_max_charge_power,
+                                  lambda s: s.max_charge_power_w),
+                ModbusPowerNumber(coordinator, client, entry, "max_discharge_power",
+                                  "Max discharge power", client.async_set_max_discharge_power,
+                                  lambda s: s.max_discharge_power_w),
+                *economics,
+            ]
+        )
+        return
+
     async_add_entities(
         [
             PassivePowerNumber(coordinator, entry),
@@ -180,6 +248,50 @@ class DodNumber(MarstekEntity, NumberEntity):
             raise HomeAssistantError(f"Failed to set DOD: {exc}") from exc
         self._value = float(ivalue)
         self.async_write_ha_state()
+
+
+class ModbusPowerNumber(MarstekEntity, NumberEntity):
+    """A Modbus power-setpoint register (W). Writes via the Modbus client.
+
+    Current value comes from the polled snapshot, so it reflects the device.
+    """
+
+    _attr_mode = NumberMode.BOX
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 0
+    _attr_native_max_value = MODBUS_MAX_POWER_W
+    _attr_native_step = 50
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_device_class = "power"
+
+    def __init__(
+        self,
+        coordinator: MarstekCoordinator,
+        client: MarstekModbusClient,
+        entry: ConfigEntry,
+        key: str,
+        name: str,
+        setter,  # Callable[[int], Awaitable[None]]
+        value_fn: Callable[[object], float | None],
+    ) -> None:
+        super().__init__(coordinator, entry, key)
+        self._client = client
+        self._attr_name = name
+        self._setter = setter
+        self._value_fn = value_fn
+
+    @property
+    def native_value(self) -> float | None:
+        snap = self.coordinator.data
+        return None if snap is None else self._value_fn(snap)
+
+    async def async_set_native_value(self, value: float) -> None:
+        try:
+            await self._client.async_enable_control(True)
+            await self._setter(int(value))
+        except MarstekModbusError as exc:
+            raise HomeAssistantError(f"Failed to set {self._attr_name}: {exc}") from exc
+        await self.coordinator.async_request_refresh()
 
 
 class EconomicsNumber(MarstekEntity, NumberEntity, RestoreEntity):

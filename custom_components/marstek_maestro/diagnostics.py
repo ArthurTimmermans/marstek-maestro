@@ -15,7 +15,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import DATA_CAR_EXCLUSION, DATA_COORDINATOR, DATA_MANAGER, DOMAIN
+from .const import DATA_COORDINATOR, DATA_MANAGER, DOMAIN
 from .coordinator import MarstekCoordinator
 
 # Redact identifying info but KEEP the API payloads and the port (needed for
@@ -40,7 +40,6 @@ async def async_get_config_entry_diagnostics(
     bundle = hass.data[DOMAIN][entry.entry_id]
     coordinator: MarstekCoordinator = bundle[DATA_COORDINATOR]
     manager = bundle.get(DATA_MANAGER)
-    car_exclusion = bundle.get(DATA_CAR_EXCLUSION)
     snap = coordinator.data
 
     snapshot_dump: dict[str, Any] | None = None
@@ -52,22 +51,25 @@ async def async_get_config_entry_diagnostics(
         full.pop("last_seen", None)
         snapshot_dump = async_redact_data(full, TO_REDACT)
 
-    return {
+    out: dict[str, Any] = {
         "entry": {
             "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": dict(entry.options),
         },
-        "device_meta": async_redact_data(dict(coordinator._device_meta), TO_REDACT),
-        "energy_unit_quirk": {
-            "setting": coordinator._quirk_setting,
-            "active": coordinator._quirk_active,
-            "decided": coordinator._quirk_decided,
-        },
         "controllers": {
             "manager_state": getattr(manager, "state", None),
-            "car_exclusion_state": getattr(car_exclusion, "state", None),
-            "car_exclusion_active": coordinator.car_exclusion_active,
         },
         "raw_api_payloads": raw_dump,
         "normalised_snapshot": snapshot_dump,
     }
+    # UDP-only diagnostics (the Modbus coordinator doesn't have these).
+    device_meta = getattr(coordinator, "_device_meta", None)
+    if device_meta is not None:
+        out["device_meta"] = async_redact_data(dict(device_meta), TO_REDACT)
+    if hasattr(coordinator, "_quirk_setting"):
+        out["energy_unit_quirk"] = {
+            "setting": coordinator._quirk_setting,
+            "active": getattr(coordinator, "_quirk_active", None),
+            "decided": getattr(coordinator, "_quirk_decided", None),
+        }
+    return out

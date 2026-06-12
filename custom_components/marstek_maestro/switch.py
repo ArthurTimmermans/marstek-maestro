@@ -14,17 +14,19 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .api import MarstekClient, MarstekError
-from .car_exclusion import CarExclusionController
 from .const import (
-    DATA_CAR_EXCLUSION,
+    CONF_CONNECTION_TYPE,
     DATA_CLIENT,
     DATA_COORDINATOR,
     DATA_MANAGER,
+    DEFAULT_CONNECTION_TYPE,
     DOMAIN,
+    ConnectionType,
 )
 from .coordinator import MarstekCoordinator
 from .energy_manager import MarstekEnergyManager
 from .entity import MarstekEntity
+from .modbus_client import MarstekModbusClient, MarstekModbusError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,19 +37,63 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     bundle = hass.data[DOMAIN][entry.entry_id]
-    coordinator: MarstekCoordinator = bundle[DATA_COORDINATOR]
-    client: MarstekClient = bundle[DATA_CLIENT]
-    manager: MarstekEnergyManager = bundle[DATA_MANAGER]
-    car_exclusion: CarExclusionController = bundle[DATA_CAR_EXCLUSION]
+    coordinator = bundle[DATA_COORDINATOR]
+    client = bundle[DATA_CLIENT]
+    is_modbus = (
+        entry.data.get(CONF_CONNECTION_TYPE, DEFAULT_CONNECTION_TYPE) == ConnectionType.MODBUS
+    )
 
+    if is_modbus:
+        async_add_entities([ModbusRs485ControlSwitch(coordinator, client, entry)])
+        return
+
+    manager: MarstekEnergyManager = bundle[DATA_MANAGER]
     async_add_entities(
         [
             MarstekManagerEnableSwitch(coordinator, manager, entry),
-            MarstekCarExclusionSwitch(coordinator, car_exclusion, entry),
             MarstekPanelLedSwitch(coordinator, client, entry),
             MarstekBleAdvSwitch(coordinator, client, entry),
         ]
     )
+
+
+class ModbusRs485ControlSwitch(MarstekEntity, SwitchEntity):
+    """Enable/disable RS485 remote control (Modbus reg 42000).
+
+    Must be ON for force-mode / power-setpoint writes to take effect. Turning it
+    OFF hands the battery back to its own logic.
+    """
+
+    _attr_name = "Remote control (RS485)"
+    _attr_icon = "mdi:remote"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(
+        self,
+        coordinator: MarstekCoordinator,
+        client: MarstekModbusClient,
+        entry: ConfigEntry,
+    ) -> None:
+        super().__init__(coordinator, entry, "rs485_control")
+        self._client = client
+
+    @property
+    def is_on(self) -> bool | None:
+        snap = self.coordinator.data
+        return None if snap is None else snap.rs485_control_on
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._set(False)
+
+    async def _set(self, enable: bool) -> None:
+        try:
+            await self._client.async_enable_control(enable)
+        except MarstekModbusError as exc:
+            raise HomeAssistantError(f"Failed to set RS485 control: {exc}") from exc
+        await self.coordinator.async_request_refresh()
 
 
 class MarstekManagerEnableSwitch(MarstekEntity, SwitchEntity, RestoreEntity):
@@ -87,46 +133,6 @@ class MarstekManagerEnableSwitch(MarstekEntity, SwitchEntity, RestoreEntity):
         self._is_on = False
         self.async_write_ha_state()
         await self._manager.async_set_enabled(False)
-
-
-class MarstekCarExclusionSwitch(MarstekEntity, SwitchEntity, RestoreEntity):
-    """Gates the car-exclusion controller (battery covers house, grid covers car)."""
-
-    _attr_name = "Exclude car from battery"
-    _attr_icon = "mdi:car-electric"
-    _attr_entity_category = EntityCategory.CONFIG
-
-    def __init__(
-        self,
-        coordinator: MarstekCoordinator,
-        controller: CarExclusionController,
-        entry: ConfigEntry,
-    ) -> None:
-        super().__init__(coordinator, entry, "car_exclusion_enable")
-        self._controller = controller
-        self._is_on = False
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        last = await self.async_get_last_state()
-        restored_on = last is not None and last.state == "on"
-        self._is_on = restored_on
-        if restored_on:
-            await self._controller.async_set_enabled(True)
-
-    @property
-    def is_on(self) -> bool:
-        return self._is_on
-
-    async def async_turn_on(self, **kwargs: Any) -> None:
-        self._is_on = True
-        self.async_write_ha_state()
-        await self._controller.async_set_enabled(True)
-
-    async def async_turn_off(self, **kwargs: Any) -> None:
-        self._is_on = False
-        self.async_write_ha_state()
-        await self._controller.async_set_enabled(False)
 
 
 class MarstekPanelLedSwitch(MarstekEntity, SwitchEntity):

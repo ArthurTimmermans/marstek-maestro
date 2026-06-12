@@ -23,14 +23,15 @@ from homeassistant.helpers.selector import (
 from .api import MarstekApiError, MarstekClient, MarstekError
 from .const import (
     CONF_BLE_MAC,
-    CONF_CAR_POWER_ENTITY,
-    CONF_CAR_THRESHOLD_W,
+    CONF_CONNECTION_TYPE,
     CONF_CURRENCY,
     CONF_DEVICE,
     CONF_ENERGY_UNIT_QUIRK,
     CONF_FIRMWARE,
     CONF_GRID_POWER_ENTITY,
     CONF_HOST,
+    CONF_MODBUS_PORT,
+    CONF_MODBUS_SLAVE,
     CONF_MANAGER_DEADBAND_KWH,
     CONF_MANAGER_MAX_CHARGE_W,
     CONF_MANAGER_MAX_DISCHARGE_W,
@@ -44,9 +45,10 @@ from .const import (
     CONF_PV_FORECAST_ENTITY,
     CONF_READ_ONLY,
     CONF_WIFI_MAC,
-    DEFAULT_CAR_THRESHOLD_W,
     DEFAULT_CURRENCY,
     DEFAULT_ENERGY_UNIT_QUIRK,
+    DEFAULT_MODBUS_PORT,
+    DEFAULT_MODBUS_SLAVE,
     DEFAULT_READ_ONLY,
     DEFAULT_MANAGER_DEADBAND_KWH,
     DEFAULT_MANAGER_MAX_CHARGE_W,
@@ -60,7 +62,9 @@ from .const import (
     MIN_FIRMWARE_VERSION,
     MIN_POLL_INTERVAL_S,
     POLL_BASE_S,
+    ConnectionType,
 )
+from .modbus_client import MarstekModbusClient, MarstekModbusError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,7 +82,13 @@ class MarstekConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """First step: try broadcast discovery, then show choices."""
+        """Choose the transport first."""
+        return self.async_show_menu(step_id="user", menu_options=["udp", "modbus"])
+
+    async def async_step_udp(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """UDP (Wi-Fi) path: broadcast discovery, then show choices."""
         if not self._discovered:
             try:
                 self._discovered = await MarstekClient.discover()
@@ -93,7 +103,7 @@ class MarstekConfigFlow(ConfigFlow, domain=DOMAIN):
             options = {d.ble_mac: f"{d.device} @ {d.ip}" for d in self._discovered}
             options[_MANUAL_KEY] = "Enter IP manually"
             return self.async_show_form(
-                step_id="user",
+                step_id="udp",
                 data_schema=vol.Schema(
                     {
                         vol.Required(CONF_DEVICE): SelectSelector(
@@ -139,6 +149,7 @@ class MarstekConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=name,
                     data={
+                        CONF_CONNECTION_TYPE: ConnectionType.UDP.value,
                         CONF_HOST: user_input[CONF_HOST],
                         CONF_PORT: user_input.get(CONF_PORT, DEFAULT_PORT),
                         CONF_NAME: name,
@@ -154,6 +165,66 @@ class MarstekConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors=errors,
                 description_placeholders=placeholders,
             )
+
+    async def async_step_modbus(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Modbus TCP (wired Ethernet) path."""
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
+        if user_input is not None:
+            host = user_input[CONF_HOST]
+            port = int(user_input.get(CONF_MODBUS_PORT, DEFAULT_MODBUS_PORT))
+            slave = int(user_input.get(CONF_MODBUS_SLAVE, DEFAULT_MODBUS_SLAVE))
+            client = MarstekModbusClient(host=host, port=port, slave=slave)
+            try:
+                await client.connect()
+                values = await client.read_all()
+            except MarstekModbusError as exc:
+                _LOGGER.debug("Modbus probe failed: %s", exc)
+                errors["base"] = "cannot_connect"
+            else:
+                soc = values.get("soc")
+                if soc is None:
+                    errors["base"] = "invalid_response"
+                else:
+                    await self.async_set_unique_id(f"modbus_{host}_{port}")
+                    self._abort_if_unique_id_configured()
+                    name = user_input.get(CONF_NAME) or f"Marstek Modbus {host}"
+                    return self.async_create_entry(
+                        title=name,
+                        data={
+                            CONF_CONNECTION_TYPE: ConnectionType.MODBUS.value,
+                            CONF_HOST: host,
+                            CONF_MODBUS_PORT: port,
+                            CONF_MODBUS_SLAVE: slave,
+                            CONF_NAME: name,
+                            CONF_DEVICE: "VenusE 3.0",
+                        },
+                    )
+            finally:
+                await client.aclose()
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_HOST, default=(user_input or {}).get(CONF_HOST, "")): str,
+                vol.Required(
+                    CONF_MODBUS_PORT,
+                    default=(user_input or {}).get(CONF_MODBUS_PORT, DEFAULT_MODBUS_PORT),
+                ): int,
+                vol.Required(
+                    CONF_MODBUS_SLAVE,
+                    default=(user_input or {}).get(CONF_MODBUS_SLAVE, DEFAULT_MODBUS_SLAVE),
+                ): int,
+                vol.Optional(CONF_NAME, default=(user_input or {}).get(CONF_NAME, "")): str,
+            }
+        )
+        return self.async_show_form(
+            step_id="modbus",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=placeholders,
+        )
 
         return self.async_show_form(step_id="manual", data_schema=_manual_schema(None))
 
@@ -215,18 +286,6 @@ class MarstekOptionsFlow(OptionsFlow):
                     default=opts.get(CONF_GRID_POWER_ENTITY, ""),
                 ): EntitySelector(
                     EntitySelectorConfig(domain="sensor", device_class="power")
-                ),
-                vol.Optional(
-                    CONF_CAR_POWER_ENTITY,
-                    default=opts.get(CONF_CAR_POWER_ENTITY, ""),
-                ): EntitySelector(
-                    EntitySelectorConfig(domain="sensor", device_class="power")
-                ),
-                vol.Optional(
-                    CONF_CAR_THRESHOLD_W,
-                    default=int(opts.get(CONF_CAR_THRESHOLD_W, DEFAULT_CAR_THRESHOLD_W)),
-                ): NumberSelector(
-                    NumberSelectorConfig(min=0, max=5000, step=10, mode=NumberSelectorMode.BOX)
                 ),
                 vol.Optional(
                     CONF_MANAGER_MIN_SOC,

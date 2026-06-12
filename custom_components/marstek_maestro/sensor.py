@@ -18,7 +18,10 @@ from homeassistant.const import (
     PERCENTAGE,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
+    UnitOfElectricCurrent,
+    UnitOfElectricPotential,
     UnitOfEnergy,
+    UnitOfFrequency,
     UnitOfPower,
     UnitOfTemperature,
 )
@@ -27,14 +30,15 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 
-from .car_exclusion import CarExclusionController
 from .const import (
-    DATA_CAR_EXCLUSION,
+    CONF_CONNECTION_TYPE,
     DATA_COORDINATOR,
     DATA_MANAGER,
     DAYS_PER_MONTH,
+    DEFAULT_CONNECTION_TYPE,
     DOMAIN,
     PAYBACK_WARMUP_HOURS,
+    ConnectionType,
 )
 from .coordinator import MarstekCoordinator, MarstekSnapshot
 from .energy_manager import MarstekEnergyManager
@@ -212,22 +216,164 @@ SENSORS: tuple[MarstekSensorDescription, ...] = (
 )
 
 
+# Modbus transport exposes a different, richer set (voltage/current/AC/freq) and
+# uses the device's own energy counters. Built from the same snapshot fields.
+MODBUS_SENSORS: tuple[MarstekSensorDescription, ...] = (
+    MarstekSensorDescription(
+        key="soc",
+        name="State of charge",
+        native_unit_of_measurement=PERCENTAGE,
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.soc_pct,
+    ),
+    MarstekSensorDescription(
+        key="battery_power",
+        name="Battery power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.battery_power_w,
+    ),
+    MarstekSensorDescription(
+        key="charge_power",
+        name="Charge power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.charge_power_w,
+    ),
+    MarstekSensorDescription(
+        key="discharge_power",
+        name="Discharge power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.discharge_power_w,
+    ),
+    MarstekSensorDescription(
+        key="battery_voltage",
+        name="Battery voltage",
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.battery_voltage_v,
+    ),
+    MarstekSensorDescription(
+        key="battery_current",
+        name="Battery current",
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.battery_current_a,
+    ),
+    MarstekSensorDescription(
+        key="ac_power",
+        name="AC power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.ac_power_w,
+    ),
+    MarstekSensorDescription(
+        key="ac_voltage",
+        name="AC voltage",
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.ac_voltage_v,
+    ),
+    MarstekSensorDescription(
+        key="ac_frequency",
+        name="AC frequency",
+        native_unit_of_measurement=UnitOfFrequency.HERTZ,
+        device_class=SensorDeviceClass.FREQUENCY,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.ac_frequency_hz,
+    ),
+    MarstekSensorDescription(
+        key="battery_temp",
+        name="Battery temperature",
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.bat_temp_c,
+    ),
+    MarstekSensorDescription(
+        key="battery_rated",
+        name="Battery rated capacity",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY_STORAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.bat_rated_kwh,
+    ),
+    MarstekSensorDescription(
+        key="battery_remaining",
+        name="Battery remaining capacity",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY_STORAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.bat_remaining_kwh,
+    ),
+    MarstekSensorDescription(
+        key="cycle_count",
+        name="Battery cycle count",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.cycle_count,
+    ),
+    MarstekSensorDescription(
+        key="work_mode",
+        name="Work mode",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.work_mode,
+    ),
+    MarstekSensorDescription(
+        key="force_mode",
+        name="Force mode",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.force_mode,
+    ),
+    MarstekSensorDescription(
+        key="rssi",
+        name="Wi-Fi RSSI",
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.rssi,
+    ),
+    MarstekSensorDescription(
+        key="last_seen",
+        name="Last seen",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.last_seen,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Marstek sensors."""
+    """Set up Marstek sensors (transport-aware)."""
     bundle = hass.data[DOMAIN][entry.entry_id]
-    coordinator: MarstekCoordinator = bundle[DATA_COORDINATOR]
-    manager: MarstekEnergyManager = bundle[DATA_MANAGER]
-    car_exclusion: CarExclusionController = bundle[DATA_CAR_EXCLUSION]
+    coordinator = bundle[DATA_COORDINATOR]
+    is_modbus = (
+        entry.data.get(CONF_CONNECTION_TYPE, DEFAULT_CONNECTION_TYPE) == ConnectionType.MODBUS
+    )
 
-    entities: list[SensorEntity] = [MarstekSensor(coordinator, entry, d) for d in SENSORS]
+    descriptions = MODBUS_SENSORS if is_modbus else SENSORS
+    entities: list[SensorEntity] = [MarstekSensor(coordinator, entry, d) for d in descriptions]
     entities.append(_ChargeEnergySensor(coordinator, entry))
     entities.append(_DischargeEnergySensor(coordinator, entry))
-    entities.append(_ManagerStateSensor(coordinator, manager, entry))
-    entities.append(_CarExclusionStateSensor(coordinator, car_exclusion, entry))
+    if not is_modbus:
+        manager: MarstekEnergyManager = bundle[DATA_MANAGER]
+        entities.append(_ManagerStateSensor(coordinator, manager, entry))
     entities.append(_CostSavingsSensor(coordinator, entry))
     entities.append(_BatteryBalanceSensor(coordinator, entry))
     entities.append(_PaybackMonthsSensor(coordinator, entry))
@@ -332,27 +478,6 @@ class _ManagerStateSensor(MarstekEntity, SensorEntity):
     @property
     def native_value(self) -> str:
         return self._manager.state
-
-
-class _CarExclusionStateSensor(MarstekEntity, SensorEntity):
-    """Reflects the car-exclusion controller's state."""
-
-    _attr_name = "Car exclusion state"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_icon = "mdi:car-electric"
-
-    def __init__(
-        self,
-        coordinator: MarstekCoordinator,
-        controller: CarExclusionController,
-        entry: ConfigEntry,
-    ) -> None:
-        super().__init__(coordinator, entry, "car_exclusion_state")
-        self._controller = controller
-
-    @property
-    def native_value(self) -> str:
-        return self._controller.state
 
 
 # --- Economics sensors -------------------------------------------------------

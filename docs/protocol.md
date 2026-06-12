@@ -410,8 +410,8 @@ when it's missing. The snapshot records which path was used in `battery_power_so
 
 ### 4.12 Open API wedges on control writes (CONFIRMED on hardware)
 
-Confirmed on a `VenusE 3.0` (2026-06): issuing **control writes** (`ES.SetMode`, e.g. a Passive
-setpoint from the car-exclusion controller) wedged the device's Open API. After the write, the
+Confirmed on a `VenusE 3.0` (2026-06): issuing a **control write** (`ES.SetMode`, e.g. a Passive
+setpoint) wedged the device's Open API. After the write, the
 battery stayed associated to Wi‑Fi — it still answered ICMP ping and appeared online in UniFi — but
 the UDP Open API (port 2256) **stopped responding entirely**, even from the same subnet. Every HA
 entity went unavailable. Only a **power-cycle of the battery** restored the API. Plain *read*

@@ -2,11 +2,28 @@
   "config": {
     "step": {
       "user": {
+        "title": "Marstek Maestro — choose connection",
+        "menu_options": {
+          "udp": "Wi-Fi (UDP Open API)",
+          "modbus": "Wired Ethernet (Modbus TCP) — recommended for control"
+        }
+      },
+      "udp": {
         "title": "Discover Marstek Venus",
         "description": "Searching the local network for Marstek Venus devices via UDP broadcast.",
         "data": {
           "device": "Discovered device",
           "manual": "Enter IP manually"
+        }
+      },
+      "modbus": {
+        "title": "Connect via Modbus TCP",
+        "description": "Enter the battery's wired Ethernet IP, the Modbus TCP port (default 502) and unit/slave id (default 1). Requires Modbus enabled on the device (firmware V144+).",
+        "data": {
+          "host": "Host (IP address)",
+          "modbus_port": "Modbus TCP port",
+          "modbus_slave": "Unit / slave id",
+          "name": "Name (optional)"
         }
       },
       "manual": {
@@ -39,8 +56,6 @@
           "currency": "Currency code (e.g. EUR, USD)",
           "pv_forecast_entity": "Solar forecast sensor (optional)",
           "grid_power_entity": "Grid power sensor (optional, + = import)",
-          "car_power_entity": "Car charger power sensor (optional)",
-          "car_charging_threshold_w": "Car charging threshold (W)",
           "manager_min_soc": "Manager: minimum SOC (%)",
           "manager_max_soc": "Manager: maximum SOC (%)",
           "manager_max_charge_w": "Manager: max charge power (W)",
